@@ -72,20 +72,33 @@ async function main() {
     await sleep(1800);
     if (ended) return;
 
+    console.log('[INFO] Wysyłam komendę give dla testmc111...');
+    bot.chat('/give testmc111 minecraft:stone 64');
+    console.log('[INFO] Czekam na bloki z serwera (do 10 sekund)...');
+
+    let block = null;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      await sleep(500);
+      if (ended) return;
+      block = bot.inventory.items().find(item =>
+        /stone|dirt|cobblestone|planks|deepslate|netherrack|sandstone|andesite|granite|diorite|tuff|bricks/i.test(item.name)
+      );
+      if (block) break;
+    }
+
+    if (!block) {
+      report('TEST PRZERWANY', 'Nie otrzymano bloków. Komenda /give wymaga uprawnień operatora lub odpowiednich permisji dla testmc111. Nadaj je botowi albo daj mu bloki ręcznie.');
+      return;
+    }
+
+    console.log('[OK] Otrzymano bloki: ' + block.name + ' x' + block.count);
+    await sleep(1000);
+    if (ended) return;
+
     console.log('[INFO] Wysyłam: /pcs antycheat on');
     bot.chat('/pcs antycheat on');
     await sleep(2500);
     if (ended) return;
-
-    console.log('\n[INFO] Sprawdzam ekwipunek...');
-    const block = bot.inventory.items().find(item =>
-      /stone|dirt|cobblestone|planks|deepslate|netherrack|sandstone|andesite|granite|diorite|tuff|bricks/i.test(item.name)
-    );
-
-    if (!block) {
-      report('TEST PRZERWANY', 'Bot nie ma bloków w ekwipunku. Daj mu bloki i uruchom ponownie.');
-      return;
-    }
 
     try {
       await bot.equip(block, 'hand');
