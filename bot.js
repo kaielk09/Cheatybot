@@ -167,13 +167,35 @@ async function main() {
         console.log('Próba ' + (i + 1) + '/20 — ' + scenarioName(i));
 
         bot.setControlState('sneak', i % 4 === 0);
-        await bot.placeBlock(reference, forward);
-        await sleep(250);
-
         const nextPos = reference.position.plus(forward);
+        const beforePlace = bot.blockAt(nextPos);
+        if (!beforePlace || !/air/.test(beforePlace.name)) {
+          report('TEST ZATRZYMANY', 'Miejsce docelowe nie jest wolnym, załadowanym blokiem powietrza. Sprawdź platformę i chunk.');
+          return;
+        }
+
+        // Ustawienie celownika na miejsce docelowe poprawia zgodność z wymaganiami serwera.
+        await bot.lookAt(nextPos, true);
+        let placementError = null;
+        try {
+          await bot.placeBlock(reference, forward);
+        } catch (error) {
+          placementError = error;
+          // Nie zakładamy od razu porażki: serwer mógł wysłać zmianę bloku z opóźnieniem.
+          for (let retry = 0; retry < 10; retry++) {
+            await sleep(200);
+            const observed = bot.blockAt(nextPos);
+            if (observed && observed.boundingBox === 'block') break;
+          }
+        }
+        await sleep(200);
+
         const placed = bot.blockAt(nextPos);
         if (!placed || placed.boundingBox !== 'block') {
-          report('TEST ZATRZYMANY', 'Serwer nie potwierdził postawienia kolejnego bloku.');
+          report('TEST ZATRZYMANY — BLOK NIEPOTWIERDZONY',
+            placementError
+              ? 'Mineflayer nie otrzymał potwierdzenia, a blok nie pojawił się w świecie. Możliwe: brak uprawnień, zła pozycja, ochrona regionu lub opóźnienie serwera. Szczegóły: ' + placementError.message
+              : 'Serwer nie potwierdził postawienia kolejnego bloku.');
           return;
         }
         reference = placed;
