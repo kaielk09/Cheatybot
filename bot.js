@@ -147,6 +147,9 @@ async function main() {
       await bot.equip(block, 'hand');
       if (!isCurrent(id)) return;
 
+      const failedTargets = new Set();
+      const posKey = p => [p.x, p.y, p.z].join(',');
+
       const placementFaces = [
         new Vec3(1, 0, 0), new Vec3(-1, 0, 0),
         new Vec3(0, 1, 0), new Vec3(0, -1, 0),
@@ -165,8 +168,9 @@ async function main() {
               if (!reference || reference.boundingBox !== 'block') continue;
               for (const face of placementFaces) {
                 const targetPos = refPos.plus(face);
+                if (failedTargets.has(posKey(targetPos))) continue;
                 const target = bot.blockAt(targetPos);
-                if (target && target.name === 'air' && target.boundingBox === 'empty') {
+                if (target && ['air', 'cave_air', 'void_air'].includes(target.name) && target.boundingBox === 'empty') {
                   return { reference, face, targetPos };
                 }
               }
@@ -174,6 +178,25 @@ async function main() {
           }
         }
         return null;
+      }
+
+      async function moveToAnotherArea(reason = 'brak miejsca') {
+        if (!isCurrent(id)) return false;
+        console.log('[RUCH] Zmieniam miejsce (' + reason + ').');
+        bot.chat('/gamemode creative testmc111');
+        if (!await waitCurrent(700, id)) return false;
+        try {
+          if (bot.creative && typeof bot.creative.startFlying === 'function') bot.creative.startFlying();
+          bot.setControlState('forward', true);
+          bot.setControlState('sprint', true);
+          bot.setControlState('jump', true);
+          if (!await waitCurrent(1800, id)) return false;
+        } finally {
+          try { bot.clearControlStates(); } catch {}
+          try { if (bot.creative && typeof bot.creative.stopFlying === 'function') bot.creative.stopFlying(); } catch {}
+        }
+        bot.chat('/gamemode survival testmc111');
+        return waitCurrent(1100, id);
       }
 
       async function searchForPlacementSpot() {
@@ -281,19 +304,25 @@ async function main() {
           placementError = error;
         }
 
-        if (!await waitCurrent(180, id)) return;
+        if (!await waitCurrent(70, id)) return;
         const placed = bot.blockAt(targetPos);
         if (placed && placed.boundingBox === 'block') {
           placedCount++;
           console.log('[OK] Postawiono blok (' + placedCount + '/' + totalAttempts + ').');
         } else {
           skippedCount++;
-          console.log('[POMINIĘTO] Nie udało się postawić bloku; test trwa dalej.' +
-            (placementError ? ' Powód: ' + placementError.message : ''));
+          failedTargets.add(posKey(targetPos));
+          console.log('[ZMIANA MIEJSCA] Serwer nie potwierdził bloku w ' + posKey(targetPos) +
+            (placementError ? '. Powód: ' + placementError.message : '.'));
+          if (!await moveToAnotherArea('serwer nie potwierdził postawienia')) return;
+          if (!findPlacementSpot(7)) {
+            console.log('[SZUKANIE] Po zmianie miejsca nadal brak podłoża. Szukam dalej.');
+            await searchForPlacementSpot();
+          }
         }
 
         if (!await movementBurst(i)) return;
-        await waitCurrent(delays[i % delays.length], id);
+        await waitCurrent(Math.min(120, delays[i % delays.length]), id);
       }
 
       report('TEST ZAKOŃCZONY — 100 PRÓB', 'Zakończono ' + totalAttempts + ' prób; postawione bloki: ' + placedCount + '/' + totalAttempts + ', pominięte/nieudane: ' + skippedCount + '. Nie wykryto rozłączenia z powodem bana.');
