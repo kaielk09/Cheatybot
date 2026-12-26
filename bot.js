@@ -32,20 +32,34 @@ async function main() {
   let testRunning = false;
   let disconnectReason = '';
   let deathHandled = false;
+  let safetyMonitor = null;
 
-  const hostileNames = /zombie|skeleton|creeper|spider|witch|drowned|husk|stray|phantom|pillager|vindicator|ravager| slime|guardian|blaze|ghast|piglin_brute|warden/i;
-  function nearbyHostile(radius = 10) {
-    if (!bot.entity) return null;
-    return Object.values(bot.entities).find(entity =>
-      entity && entity !== bot.entity && entity.type === 'mob' &&
-      hostileNames.test(`${entity.name || ''} ${entity.mobType || ''}`) &&
-      entity.position && entity.position.distanceTo(bot.entity.position) <= radius
-    ) || null;
+  // Korzystamy z name/displayName, bez przestarzałych pól encji.
+  const hostileNames = /(?:^|[^a-z])(zombie|skeleton|creeper|spider|witch|drowned|husk|stray|phantom|pillager|vindicator|ravager|slime|guardian|blaze|ghast|hoglin|zoglin|warden|silverfish|endermite)(?:$|[^a-z])/i;
+  function nearbyHostile(radius = 16) {
+    if (!bot.entity || !bot.entities) return null;
+    let nearest = null;
+    let nearestDistance = Infinity;
+    for (const entity of Object.values(bot.entities)) {
+      if (!entity || entity === bot.entity || !entity.position) continue;
+      const label = `${entity.name || ''} ${entity.displayName || ''}`.toLowerCase();
+      if (!hostileNames.test(label)) continue;
+      const distance = entity.position.distanceTo(bot.entity.position);
+      if (distance <= radius && distance < nearestDistance) {
+        nearest = entity;
+        nearestDistance = distance;
+      }
+    }
+    return nearest ? { entity: nearest, distance: nearestDistance } : null;
   }
   function safeToTest() {
     if (!bot.entity || bot.health <= 0) return { ok: false, reason: 'Bot nie ma aktywnej postaci lub stracił całe zdrowie.' };
-    const mob = nearbyHostile(12);
-    if (mob) return { ok: false, reason: `W pobliżu znajduje się wrogi mob (${mob.name || mob.mobType || 'mob'}). Test zatrzymany, aby bot nie zginął.` };
+    const threat = nearbyHostile(16);
+    if (threat) {
+      const label = threat.entity.name || threat.entity.displayName || 'wrogi mob';
+      return { ok: false, reason: `Wykryto ${label} w odległości ${threat.distance.toFixed(1)} bloku/bloków. Test zatrzymany.` };
+    }
+    if (bot.health < 14) return { ok: false, reason: `Niskie zdrowie: ${bot.health}/20. Test zatrzymany.` };
     return { ok: true };
   }
 
@@ -61,6 +75,8 @@ async function main() {
     if (ended) return;
     ended = true;
     try { bot.clearControlStates(); } catch {}
+    if (safetyMonitor) clearInterval(safetyMonitor);
+    safetyMonitor = null;
     console.log('\n========== RAPORT CHEATYBOT ==========');
     console.log('Wynik: ' + status);
     console.log('Powód rozłączenia: ' + (reason || 'Serwer nie podał powodu.'));
@@ -82,7 +98,12 @@ async function main() {
   bot.on('death', () => {
     if (deathHandled || ended) return;
     deathHandled = true;
-    report('TEST PRZERWANY — BOT ZGINĄŁ', 'Bot zginął podczas testu. Nie jest to dowód wykrycia cheata ani bana.');
+    report('TEST PRZERWANY — BOT ZGINĄŁ', 'Bot zginął. To błąd warunków testowych, a nie dowód wykrycia cheata ani bana.');
+  });
+  bot.on('health', () => {
+    if (!ended && testRunning && bot.health < 14) {
+      report('TEST ZATRZYMANY — NISKIE ZDROWIE', `Bot ma ${bot.health}/20 zdrowia. Test przerwany, zanim sytuacja stanie się niebezpieczna.`);
+    }
   });
 
   bot.once('spawn', async () => {
@@ -91,6 +112,14 @@ async function main() {
     testRunning = true;
 
     console.log('[OK] Bot pojawił się w świecie.');
+    // Monitoring działa stale, także w trakcie oczekiwania i ruchu.
+    safetyMonitor = setInterval(() => {
+      if (ended || !testRunning) return;
+      const safety = safeToTest();
+      if (!safety.ok) {
+        report('TEST WSTRZYMANY — ZAGROŻENIE', safety.reason + ' Usuń moby lub przenieś bota na zabezpieczoną platformę.');
+      }
+    }, 250);
     await sleep(1800);
     if (ended) return;
     const initialSafety = safeToTest();
