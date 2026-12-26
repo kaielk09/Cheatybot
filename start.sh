@@ -13,10 +13,8 @@ if ! command -v git >/dev/null 2>&1; then
   pkg install git -y
 fi
 
-if [ ! -d node_modules ]; then
-  echo "[INFO] Instaluję zależności..."
-  npm install
-fi
+echo "[INFO] Sprawdzam zależności..."
+npm install --no-audit --no-fund
 
 echo "[INFO] Startuję bota..."
 npm start
