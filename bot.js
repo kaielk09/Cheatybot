@@ -35,6 +35,7 @@ async function main() {
   let respawnPending = false;
   let spawnTimeout = null;
   const maxDeaths = 10;
+  const totalAttempts = 100;
 
   const bot = mineflayer.createBot({
     host,
@@ -70,7 +71,9 @@ async function main() {
   bot.on('messagestr', message => console.log('[CHAT] ' + message));
   bot.on('kicked', reason => {
     const text = typeof reason === 'string' ? reason : JSON.stringify(reason);
-    report('ROZŁĄCZONY / SPRAWDŹ POWÓD', text);
+    const lower = text.toLowerCase();
+    const looksLikeBan = /ban|banned|zban|zablokowan|cheat|anticheat|blacklist/.test(lower);
+    report(looksLikeBan ? 'PRAWDOPODOBNY BAN' : 'ROZŁĄCZONY / SPRAWDŹ POWÓD', text);
   });
   bot.on('end', reason => {
     if (!ended) report('POŁĄCZENIE ZAKOŃCZONE', String(reason || 'Serwer zakończył połączenie.'));
@@ -137,16 +140,47 @@ async function main() {
       console.log('[OK] Bloki gotowe: ' + block.name + ' x' + block.count);
       if (!await waitCurrent(500, id)) return;
 
-      console.log('[INFO] Wysyłam /pcs antycheat on');
-      bot.chat('/pcs antycheat on');
+      console.log('[INFO] Wysyłam poprawną komendę: /pcs anticheat on');
+      bot.chat('/pcs anticheat on');
       if (!await waitCurrent(1800, id)) return;
 
       await bot.equip(block, 'hand');
       if (!isCurrent(id)) return;
 
+      async function repositionWithCreativeFlight() {
+        if (!isCurrent(id)) return false;
+        console.log('[INFO] Brak miejsca — próbuję krótkiego przemieszczenia w creative.');
+        bot.chat('/gamemode creative testmc111');
+        if (!await waitCurrent(1800, id)) return false;
+        try {
+          if (bot.creative && typeof bot.creative.startFlying === 'function') {
+            bot.creative.startFlying();
+            bot.setControlState('sprint', true);
+            bot.setControlState('forward', true);
+            bot.setControlState('jump', true);
+            if (!await waitCurrent(1800, id)) return false;
+            bot.clearControlStates();
+            if (typeof bot.creative.stopFlying === 'function') bot.creative.stopFlying();
+          } else {
+            console.log('[INFO] API lotu creative niedostępne — pomijam lot.');
+          }
+        } catch (error) {
+          console.log('[INFO] Lot creative niedostępny: ' + error.message);
+        }
+        bot.chat('/gamemode survival testmc111');
+        if (!await waitCurrent(1800, id)) return false;
+        for (let t = 0; t < 12; t++) {
+          if (!isCurrent(id)) return false;
+          if (bot.entity.onGround) return true;
+          if (!await waitCurrent(500, id)) return false;
+        }
+        console.log('[INFO] Nie potwierdzono lądowania; sprawdzam kolejną próbę.');
+        return isCurrent(id);
+      }
+
       let placedCount = 0;
-      const delays = [180, 220, 160, 240, 190, 210, 170, 230, 160, 200,
-                      180, 240, 170, 210, 160, 230, 190, 220, 170, 200];
+      let skippedCount = 0;
+      const delays = [180, 220, 160, 240, 190, 210, 170, 230, 160, 200];
 
       async function movementBurst(step) {
         if (!isCurrent(id)) return false;
@@ -189,18 +223,22 @@ async function main() {
         return waitCurrent(100, id);
       }
 
-      console.log('[START] 20 prób budowania + sprint, skoki i ruch boczny. Używane są zwykłe akcje klienta; brak speedhacka i spoofowania pakietów.');
-      for (let i = 0; i < 20; i++) {
+      console.log('[START] 100 prób budowania + sprint, skoki i ruch boczny. Używane są zwykłe akcje klienta; brak speedhacka i spoofowania pakietów.');
+      for (let i = 0; i < totalAttempts; i++) {
         if (!isCurrent(id)) return;
-        console.log('Próba ' + (i + 1) + '/20');
+        console.log('Próba ' + (i + 1) + '/' + totalAttempts);
 
         const p = bot.entity.position;
         const below = new Vec3(Math.floor(p.x), Math.floor(p.y) - 1, Math.floor(p.z));
         let reference = bot.blockAt(below);
 
         if (!reference || reference.boundingBox !== 'block') {
-          console.log('[POMINIĘTO] Brak stabilnego bloku pod botem — poruszam się i próbuję dalej.');
+          console.log('[POMINIĘTO] Brak stabilnego bloku pod botem — próbuję zmienić pozycję.');
+          skippedCount++;
           if (!await movementBurst(i)) return;
+          if (i % 10 === 9) {
+            if (!await repositionWithCreativeFlight()) return;
+          }
           continue;
         }
 
@@ -211,7 +249,11 @@ async function main() {
 
         if (!target || target.boundingBox !== 'empty' || target.name !== 'air') {
           console.log('[POMINIĘTO] Nie ma wolnego miejsca na blok. Bot zmienia pozycję i kontynuuje test.');
+          skippedCount++;
           if (!await movementBurst(i)) return;
+          if (i % 10 === 9) {
+            if (!await repositionWithCreativeFlight()) return;
+          }
           continue;
         }
 
@@ -229,8 +271,9 @@ async function main() {
         const placed = bot.blockAt(nextPos);
         if (placed && placed.boundingBox === 'block') {
           placedCount++;
-          console.log('[OK] Postawiono blok (' + placedCount + '/20).');
+          console.log('[OK] Postawiono blok (' + placedCount + '/' + totalAttempts + ').');
         } else {
+          skippedCount++;
           console.log('[POMINIĘTO] Nie udało się postawić bloku; test trwa dalej.' +
             (placementError ? ' Powód: ' + placementError.message : ''));
         }
@@ -239,7 +282,7 @@ async function main() {
         await waitCurrent(delays[i], id);
       }
 
-      report('TEST ZAKOŃCZONY — 20 PRÓB', 'Zakończono 20 prób; poprawnie postawione bloki: ' + placedCount + '/20. Nieudane próby nie zatrzymują bota.');
+      report('TEST ZAKOŃCZONY — 100 PRÓB', 'Zakończono ' + totalAttempts + ' prób; postawione bloki: ' + placedCount + '/' + totalAttempts + ', pominięte/nieudane: ' + skippedCount + '. Nie wykryto rozłączenia z powodem bana.');
     } catch (error) {
       if (isCurrent(id)) report('BŁĄD TESTU', error.message);
     } finally {
