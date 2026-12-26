@@ -147,35 +147,66 @@ async function main() {
       await bot.equip(block, 'hand');
       if (!isCurrent(id)) return;
 
-      async function repositionWithCreativeFlight() {
-        if (!isCurrent(id)) return false;
-        console.log('[INFO] Brak miejsca — próbuję krótkiego przemieszczenia w creative.');
-        bot.chat('/gamemode creative testmc111');
-        if (!await waitCurrent(1800, id)) return false;
-        try {
-          if (bot.creative && typeof bot.creative.startFlying === 'function') {
-            bot.creative.startFlying();
-            bot.setControlState('sprint', true);
-            bot.setControlState('forward', true);
-            bot.setControlState('jump', true);
-            if (!await waitCurrent(1800, id)) return false;
-            bot.clearControlStates();
-            if (typeof bot.creative.stopFlying === 'function') bot.creative.stopFlying();
-          } else {
-            console.log('[INFO] API lotu creative niedostępne — pomijam lot.');
+      const placementFaces = [
+        new Vec3(1, 0, 0), new Vec3(-1, 0, 0),
+        new Vec3(0, 1, 0), new Vec3(0, -1, 0),
+        new Vec3(0, 0, 1), new Vec3(0, 0, -1)
+      ];
+
+      function findPlacementSpot(radius = 4) {
+        const p = bot.entity.position;
+        const center = new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
+        // Szukaj dowolnego pełnego bloku: naturalnego albo wcześniej postawionego.
+        for (let y = -2; y <= 2; y++) {
+          for (let x = -radius; x <= radius; x++) {
+            for (let z = -radius; z <= radius; z++) {
+              const refPos = center.plus(new Vec3(x, y, z));
+              const reference = bot.blockAt(refPos);
+              if (!reference || reference.boundingBox !== 'block') continue;
+              for (const face of placementFaces) {
+                const targetPos = refPos.plus(face);
+                const target = bot.blockAt(targetPos);
+                if (target && target.name === 'air' && target.boundingBox === 'empty') {
+                  return { reference, face, targetPos };
+                }
+              }
+            }
           }
-        } catch (error) {
-          console.log('[INFO] Lot creative niedostępny: ' + error.message);
         }
-        bot.chat('/gamemode survival testmc111');
-        if (!await waitCurrent(1800, id)) return false;
-        for (let t = 0; t < 12; t++) {
-          if (!isCurrent(id)) return false;
-          if (bot.entity.onGround) return true;
-          if (!await waitCurrent(500, id)) return false;
+        return null;
+      }
+
+      async function searchForPlacementSpot() {
+        // Przemieszczaj się w creative, sprawdzając teren po każdym krótkim locie.
+        for (let search = 1; search <= 60; search++) {
+          if (!isCurrent(id)) return null;
+          const spot = findPlacementSpot(5);
+          if (spot) {
+            console.log('[OK] Znaleziono miejsce do budowania na bloku: ' + spot.reference.name);
+            bot.chat('/gamemode survival testmc111');
+            if (!await waitCurrent(1400, id)) return null;
+            return spot;
+          }
+
+          console.log('[SZUKANIE] Brak wolnego miejsca (' + search + '/60). Przelatuję dalej w creative.');
+          bot.chat('/gamemode creative testmc111');
+          if (!await waitCurrent(1200, id)) return null;
+          try {
+            if (bot.creative && typeof bot.creative.startFlying === 'function') bot.creative.startFlying();
+            bot.setControlState('forward', true);
+            bot.setControlState('sprint', true);
+            bot.setControlState('jump', true);
+            if (!await waitCurrent(1100, id)) return null;
+          } finally {
+            try { bot.clearControlStates(); } catch {}
+            try {
+              if (bot.creative && typeof bot.creative.stopFlying === 'function') bot.creative.stopFlying();
+            } catch {}
+          }
+          bot.chat('/gamemode survival testmc111');
+          if (!await waitCurrent(1500, id)) return null;
         }
-        console.log('[INFO] Nie potwierdzono lądowania; sprawdzam kolejną próbę.');
-        return isCurrent(id);
+        return null;
       }
 
       let placedCount = 0;
@@ -228,47 +259,30 @@ async function main() {
         if (!isCurrent(id)) return;
         console.log('Próba ' + (i + 1) + '/' + totalAttempts);
 
-        const p = bot.entity.position;
-        const below = new Vec3(Math.floor(p.x), Math.floor(p.y) - 1, Math.floor(p.z));
-        let reference = bot.blockAt(below);
-
-        if (!reference || reference.boundingBox !== 'block') {
-          console.log('[POMINIĘTO] Brak stabilnego bloku pod botem — próbuję zmienić pozycję.');
+        let spot = findPlacementSpot(5);
+        if (!spot) spot = await searchForPlacementSpot();
+        if (!spot || !isCurrent(id)) {
           skippedCount++;
-          if (!await movementBurst(i)) return;
-          if (i % 10 === 9) {
-            if (!await repositionWithCreativeFlight()) return;
-          }
+          console.log('[POMINIĘTO] Nie znaleziono miejsca po 60 przeszukaniach; przechodzę do następnej próby.');
           continue;
         }
 
-        const yaw = bot.entity.yaw;
-        const forward = new Vec3(Math.round(-Math.sin(yaw)), 0, Math.round(Math.cos(yaw)));
-        const nextPos = reference.position.plus(forward);
-        const target = bot.blockAt(nextPos);
+        const reference = spot.reference;
+        const face = spot.face;
+        const targetPos = spot.targetPos;
 
-        if (!target || target.boundingBox !== 'empty' || target.name !== 'air') {
-          console.log('[POMINIĘTO] Nie ma wolnego miejsca na blok. Bot zmienia pozycję i kontynuuje test.');
-          skippedCount++;
-          if (!await movementBurst(i)) return;
-          if (i % 10 === 9) {
-            if (!await repositionWithCreativeFlight()) return;
-          }
-          continue;
-        }
-
-        await bot.lookAt(nextPos, true);
+        await bot.lookAt(targetPos, true);
         if (!isCurrent(id)) return;
 
         let placementError = null;
         try {
-          await bot.placeBlock(reference, forward);
+          await bot.placeBlock(reference, face);
         } catch (error) {
           placementError = error;
         }
 
         if (!await waitCurrent(180, id)) return;
-        const placed = bot.blockAt(nextPos);
+        const placed = bot.blockAt(targetPos);
         if (placed && placed.boundingBox === 'block') {
           placedCount++;
           console.log('[OK] Postawiono blok (' + placedCount + '/' + totalAttempts + ').');
