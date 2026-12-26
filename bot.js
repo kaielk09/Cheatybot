@@ -31,6 +31,23 @@ async function main() {
   let spawned = false;
   let testRunning = false;
   let disconnectReason = '';
+  let deathHandled = false;
+
+  const hostileNames = /zombie|skeleton|creeper|spider|witch|drowned|husk|stray|phantom|pillager|vindicator|ravager| slime|guardian|blaze|ghast|piglin_brute|warden/i;
+  function nearbyHostile(radius = 10) {
+    if (!bot.entity) return null;
+    return Object.values(bot.entities).find(entity =>
+      entity && entity !== bot.entity && entity.type === 'mob' &&
+      hostileNames.test(`${entity.name || ''} ${entity.mobType || ''}`) &&
+      entity.position && entity.position.distanceTo(bot.entity.position) <= radius
+    ) || null;
+  }
+  function safeToTest() {
+    if (!bot.entity || bot.health <= 0) return { ok: false, reason: 'Bot nie ma aktywnej postaci lub stracił całe zdrowie.' };
+    const mob = nearbyHostile(12);
+    if (mob) return { ok: false, reason: `W pobliżu znajduje się wrogi mob (${mob.name || mob.mobType || 'mob'}). Test zatrzymany, aby bot nie zginął.` };
+    return { ok: true };
+  }
 
   const bot = mineflayer.createBot({
     host,
@@ -62,6 +79,11 @@ async function main() {
     if (!ended) report('POŁĄCZENIE ZAKOŃCZONE', String(reason || disconnectReason || 'Brak informacji'));
   });
   bot.on('error', error => console.log('[BŁĄD] ' + error.message));
+  bot.on('death', () => {
+    if (deathHandled || ended) return;
+    deathHandled = true;
+    report('TEST PRZERWANY — BOT ZGINĄŁ', 'Bot zginął podczas testu. Nie jest to dowód wykrycia cheata ani bana.');
+  });
 
   bot.once('spawn', async () => {
     spawned = true;
@@ -71,6 +93,11 @@ async function main() {
     console.log('[OK] Bot pojawił się w świecie.');
     await sleep(1800);
     if (ended) return;
+    const initialSafety = safeToTest();
+    if (!initialSafety.ok) {
+      report('TEST WSTRZYMANY — NIEBEZPIECZNA OKOLICA', initialSafety.reason + ' Przenieś bota na zabezpieczoną platformę i uruchom ponownie.');
+      return;
+    }
 
     console.log('[INFO] Wysyłam komendę give dla testmc111...');
     bot.chat('/give testmc111 minecraft:stone 64');
@@ -92,6 +119,11 @@ async function main() {
     }
 
     console.log('[OK] Otrzymano bloki: ' + block.name + ' x' + block.count);
+    const beforeAntiCheat = safeToTest();
+    if (!beforeAntiCheat.ok) {
+      report('TEST WSTRZYMANY — NIEBEZPIECZNA OKOLICA', beforeAntiCheat.reason);
+      return;
+    }
     await sleep(1000);
     if (ended) return;
 
@@ -122,7 +154,16 @@ async function main() {
       console.log('[START] 20 kontrolowanych prób budowania mostu.');
       for (let i = 0; i < 20; i++) {
         if (ended || !bot.entity) return;
-        console.log('Próba ' + (i + 1) + '/20');
+        const safety = safeToTest();
+        if (!safety.ok) {
+          report('TEST WSTRZYMANY — MOB LUB ŚMIERĆ', safety.reason + ' Wynik prób wykonanych do tej pory nie jest traktowany jako wykrycie cheata.');
+          return;
+        }
+        if (bot.health < 10) {
+          report('TEST WSTRZYMANY — NISKIE ZDROWIE', 'Bot ma mniej niż 5 serc. Uzupełnij zdrowie i uruchom test ponownie.');
+          return;
+        }
+        console.log('Scenariusz ' + (i + 1) + '/20 — kontrolowane stawianie bloku');
 
         bot.setControlState('sneak', i % 4 === 0);
         await bot.placeBlock(reference, forward);
@@ -143,7 +184,7 @@ async function main() {
         await sleep(350);
       }
 
-      report('20 PRÓB ZAKOŃCZONE', 'Bot nie został rozłączony podczas testu.');
+      report('TEST ZAKOŃCZONY — 20/20', 'Wszystkie kontrolowane próby zakończyły się bez rozłączenia. Nie oznacza to automatycznie, że antycheat działa lub nie działa.');
     } catch (error) {
       report('BŁĄD TESTU', error.message);
     }
