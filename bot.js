@@ -279,7 +279,7 @@ async function main() {
         }
 
         if (!await movementBurst(i)) return;
-        await waitCurrent(delays[i], id);
+        await waitCurrent(delays[i % delays.length], id);
       }
 
       report('TEST ZAKOŃCZONY — 100 PRÓB', 'Zakończono ' + totalAttempts + ' prób; postawione bloki: ' + placedCount + '/' + totalAttempts + ', pominięte/nieudane: ' + skippedCount + '. Nie wykryto rozłączenia z powodem bana.');
