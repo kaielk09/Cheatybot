@@ -3,8 +3,8 @@ const { Vec3 } = require('vec3');
 const readline = require('node:readline/promises');
 
 const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-const ask = async (q) => (await rl.question(q)).trim();
-const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+const ask = async q => (await rl.question(q)).trim();
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function main() {
   console.log('\n=== CHEATYBOT | TEST ANTYCHEATA ===');
@@ -28,40 +28,13 @@ async function main() {
   }
 
   let ended = false;
-  let spawned = false;
-  let testRunning = false;
-  let disconnectReason = '';
-  let deathHandled = false;
-  let safetyMonitor = null;
-
-  // Korzystamy z name/displayName, bez przestarzałych pól encji.
-  const hostileNames = /(?:^|[^a-z])(zombie|skeleton|creeper|spider|witch|drowned|husk|stray|phantom|pillager|vindicator|ravager|slime|guardian|blaze|ghast|hoglin|zoglin|warden|silverfish|endermite)(?:$|[^a-z])/i;
-  function nearbyHostile(radius = 16) {
-    if (!bot.entity || !bot.entities) return null;
-    let nearest = null;
-    let nearestDistance = Infinity;
-    for (const entity of Object.values(bot.entities)) {
-      if (!entity || entity === bot.entity || !entity.position) continue;
-      const label = `${entity.name || ''} ${entity.displayName || ''}`.toLowerCase();
-      if (!hostileNames.test(label)) continue;
-      const distance = entity.position.distanceTo(bot.entity.position);
-      if (distance <= radius && distance < nearestDistance) {
-        nearest = entity;
-        nearestDistance = distance;
-      }
-    }
-    return nearest ? { entity: nearest, distance: nearestDistance } : null;
-  }
-  function safeToTest() {
-    if (!bot.entity || bot.health <= 0) return { ok: false, reason: 'Bot nie ma aktywnej postaci lub stracił całe zdrowie.' };
-    const threat = nearbyHostile(16);
-    if (threat) {
-      const label = threat.entity.name || threat.entity.displayName || 'wrogi mob';
-      return { ok: false, reason: `Wykryto ${label} w odległości ${threat.distance.toFixed(1)} bloku/bloków. Test zatrzymany.` };
-    }
-    if (bot.health < 14) return { ok: false, reason: `Niskie zdrowie: ${bot.health}/20. Test zatrzymany.` };
-    return { ok: true };
-  }
+  let hasSpawned = false;
+  let cycleRunning = false;
+  let generation = 0;
+  let deaths = 0;
+  let respawnPending = false;
+  let spawnTimeout = null;
+  const maxDeaths = 10;
 
   const bot = mineflayer.createBot({
     host,
@@ -71,105 +44,111 @@ async function main() {
     version: false
   });
 
-  function report(status, reason = '') {
+  function report(status, details = '') {
     if (ended) return;
     ended = true;
+    generation++;
+    if (spawnTimeout) clearTimeout(spawnTimeout);
     try { bot.clearControlStates(); } catch {}
-    if (safetyMonitor) clearInterval(safetyMonitor);
-    safetyMonitor = null;
-    try { if (bot && bot.quit) bot.quit('Cheatybot test finished'); } catch {}
     console.log('\n========== RAPORT CHEATYBOT ==========');
     console.log('Wynik: ' + status);
-    console.log('Szczegóły: ' + (reason || 'Brak dodatkowych informacji.'));
+    console.log('Szczegóły: ' + (details || 'Brak dodatkowych informacji.'));
+    console.log('Liczba śmierci i respawnów: ' + deaths);
     console.log('Uwaga: samo rozłączenie nie potwierdza bana.');
     console.log('======================================');
+    try { bot.quit('Cheatybot test finished'); } catch {}
     rl.close();
   }
+
+  const isCurrent = id => !ended && id === generation && bot.entity && bot.health > 0;
+  const waitCurrent = async (ms, id) => {
+    await sleep(ms);
+    return isCurrent(id);
+  };
 
   bot.on('login', () => console.log('[OK] Zalogowano do serwera.'));
   bot.on('messagestr', message => console.log('[CHAT] ' + message));
   bot.on('kicked', reason => {
-    disconnectReason = typeof reason === 'string' ? reason : JSON.stringify(reason);
-    report('ROZŁĄCZONY / SPRAWDŹ, CZY TO BAN', disconnectReason);
+    const text = typeof reason === 'string' ? reason : JSON.stringify(reason);
+    report('ROZŁĄCZONY / SPRAWDŹ POWÓD', text);
   });
   bot.on('end', reason => {
-    if (!ended) report('POŁĄCZENIE ZAKOŃCZONE', String(reason || disconnectReason || 'Brak informacji'));
+    if (!ended) report('POŁĄCZENIE ZAKOŃCZONE', String(reason || 'Serwer zakończył połączenie.'));
   });
   bot.on('error', error => console.log('[BŁĄD] ' + error.message));
+
   bot.on('death', () => {
-    if (deathHandled || ended) return;
-    deathHandled = true;
-    report('TEST PRZERWANY — BOT ZGINĄŁ', 'Bot zginął. To błąd warunków testowych, a nie dowód wykrycia cheata ani bana.');
-  });
-  bot.on('health', () => {
-    if (!ended && testRunning && bot.health < 14) {
-      report('TEST ZATRZYMANY — NISKIE ZDROWIE', `Bot ma ${bot.health}/20 zdrowia. Test przerwany, zanim sytuacja stanie się niebezpieczna.`);
-    }
-  });
-
-  bot.once('spawn', async () => {
-    spawned = true;
-    if (testRunning) return;
-    testRunning = true;
-
-    console.log('[OK] Bot pojawił się w świecie.');
-    // Monitoring działa stale, także w trakcie oczekiwania i ruchu.
-    safetyMonitor = setInterval(() => {
-      if (ended || !testRunning) return;
-      const safety = safeToTest();
-      if (!safety.ok) {
-        report('TEST WSTRZYMANY — ZAGROŻENIE', safety.reason + ' Usuń moby lub przenieś bota na zabezpieczoną platformę.');
-      }
-    }, 250);
-    await sleep(1800);
-    if (ended) return;
-    const initialSafety = safeToTest();
-    if (!initialSafety.ok) {
-      report('TEST WSTRZYMANY — NIEBEZPIECZNA OKOLICA', initialSafety.reason + ' Przenieś bota na zabezpieczoną platformę i uruchom ponownie.');
+    if (ended || respawnPending) return;
+    deaths++;
+    generation++;
+    cycleRunning = false;
+    respawnPending = true;
+    try { bot.clearControlStates(); } catch {}
+    console.log('\n[RESPAWN] Bot zginął. Próba ' + deaths + '/' + maxDeaths + '. Odrodzenie za chwilę...');
+    if (deaths > maxDeaths) {
+      report('LIMIT ŚMIERCI', 'Bot zginął 10 razy. Zatrzymano automatyczne próby, aby uniknąć zapętlenia.');
       return;
     }
 
-    console.log('[INFO] Wysyłam komendę give dla testmc111...');
-    bot.chat('/give testmc111 minecraft:stone 64');
-    console.log('[INFO] Czekam na bloki z serwera (do 10 sekund)...');
-
-    let block = null;
-    for (let attempt = 0; attempt < 20; attempt++) {
-      await sleep(500);
+    setTimeout(() => {
       if (ended) return;
-      block = bot.inventory.items().find(item =>
-        /stone|dirt|cobblestone|planks|deepslate|netherrack|sandstone|andesite|granite|diorite|tuff|bricks/i.test(item.name)
-      );
-      if (block) break;
-    }
+      try {
+        if (typeof bot.respawn === 'function') bot.respawn();
+        else bot.chat('/respawn');
+      } catch (error) {
+        console.log('[RESPAWN] Nie udało się wysłać żądania respawnu: ' + error.message);
+      }
 
-    if (!block) {
-      report('TEST PRZERWANY', 'Nie otrzymano bloków. Komenda /give wymaga uprawnień operatora lub odpowiednich permisji dla testmc111. Nadaj je botowi albo daj mu bloki ręcznie.');
-      return;
-    }
+      if (spawnTimeout) clearTimeout(spawnTimeout);
+      spawnTimeout = setTimeout(() => {
+        if (!ended && respawnPending) {
+          report('RESPAWN NIEUDANY', 'Serwer nie odrodził bota w ciągu 20 sekund. Sprawdź ustawienia respawnu.');
+        }
+      }, 20000);
+    }, 1200);
+  });
 
-    console.log('[OK] Otrzymano bloki: ' + block.name + ' x' + block.count);
-    const beforeAntiCheat = safeToTest();
-    if (!beforeAntiCheat.ok) {
-      report('TEST WSTRZYMANY — NIEBEZPIECZNA OKOLICA', beforeAntiCheat.reason);
-      return;
-    }
-    await sleep(1000);
-    if (ended) return;
-
-    console.log('[INFO] Wysyłam: /pcs antycheat on');
-    bot.chat('/pcs antycheat on');
-    await sleep(2500);
-    if (ended) return;
+  async function runTestCycle() {
+    if (ended || cycleRunning || !bot.entity || bot.health <= 0) return;
+    cycleRunning = true;
+    const id = ++generation;
 
     try {
+      console.log('\n[OK] Bot jest w świecie. Uruchamiam cykl testowy.');
+      if (!await waitCurrent(1200, id)) return;
+
+      console.log('[INFO] Wysyłam /give testmc111 minecraft:stone 64');
+      bot.chat('/give testmc111 minecraft:stone 64');
+
+      let block = null;
+      for (let attempt = 0; attempt < 30; attempt++) {
+        if (!await waitCurrent(400, id)) return;
+        block = bot.inventory.items().find(item =>
+          /stone|dirt|cobblestone|planks|deepslate|netherrack|sandstone|andesite|granite|diorite|tuff|bricks/i.test(item.name)
+        );
+        if (block) break;
+      }
+
+      if (!block) {
+        report('BRAK BLOKÓW', 'Nie otrzymano bloków po /give. Nick testmc111 musi mieć uprawnienia do tej komendy, a serwer musi obsługiwać minecraft:stone.');
+        return;
+      }
+
+      console.log('[OK] Bloki gotowe: ' + block.name + ' x' + block.count);
+      if (!await waitCurrent(500, id)) return;
+
+      console.log('[INFO] Wysyłam /pcs antycheat on');
+      bot.chat('/pcs antycheat on');
+      if (!await waitCurrent(1800, id)) return;
+
       await bot.equip(block, 'hand');
+      if (!isCurrent(id)) return;
+
       const p = bot.entity.position;
       const below = new Vec3(Math.floor(p.x), Math.floor(p.y) - 1, Math.floor(p.z));
       let reference = bot.blockAt(below);
-
       if (!reference || reference.boundingBox !== 'block') {
-        report('TEST PRZERWANY', 'Bot nie stoi na pełnym bloku. Ustaw go na przygotowanej platformie.');
+        report('NIEPRAWIDŁOWE MIEJSCE STARTU', 'Bot musi stać na pełnym bloku, aby rozpocząć próbę budowania.');
         return;
       }
 
@@ -178,73 +157,76 @@ async function main() {
         0,
         Math.round(Math.cos(bot.entity.yaw))
       );
-      const delays = [650, 700, 600, 750, 650, 700, 600, 260, 220, 280,
-                      240, 300, 250, 280, 500, 800, 450, 900, 550, 750];
-      const scenarioName = i => i < 7 ? 'MOST — TEMPO NORMALNE' : i < 14 ? 'MOST — SZYBSZE TEMPO KONTROLNE' : 'MOST — ZMIENNE ODSTĘPY';
+      const delays = [650, 700, 600, 750, 650, 700, 600, 500, 450, 550,
+                      500, 600, 450, 550, 500, 800, 650, 900, 550, 750];
 
-      console.log('[START] 20 kontrolowanych prób w 3 scenariuszach: normalnym, szybszym i ze zmiennymi odstępami.');
+      console.log('[START] 20 kontrolowanych prób stawiania bloków. Moby nie zatrzymują testu.');
       for (let i = 0; i < 20; i++) {
-        if (ended || !bot.entity) return;
-        const safety = safeToTest();
-        if (!safety.ok) {
-          report('TEST WSTRZYMANY — MOB LUB ŚMIERĆ', safety.reason + ' Wynik prób wykonanych do tej pory nie jest traktowany jako wykrycie cheata.');
-          return;
-        }
-        if (bot.health < 10) {
-          report('TEST WSTRZYMANY — NISKIE ZDROWIE', 'Bot ma mniej niż 5 serc. Uzupełnij zdrowie i uruchom test ponownie.');
-          return;
-        }
-        console.log('Próba ' + (i + 1) + '/20 — ' + scenarioName(i));
+        if (!isCurrent(id)) return;
+        console.log('Próba ' + (i + 1) + '/20');
 
         bot.setControlState('sneak', i % 4 === 0);
         const nextPos = reference.position.plus(forward);
-        const beforePlace = bot.blockAt(nextPos);
-        if (!beforePlace || !/air/.test(beforePlace.name)) {
-          report('TEST ZATRZYMANY', 'Miejsce docelowe nie jest wolnym, załadowanym blokiem powietrza. Sprawdź platformę i chunk.');
+        const target = bot.blockAt(nextPos);
+        if (!target || !/air/.test(target.name)) {
+          report('BŁĄD MIEJSCA BUDOWANIA', 'Pole docelowe nie jest załadowanym blokiem powietrza. Ustaw bota na początku wolnego, prostego odcinka.');
           return;
         }
 
-        // Ustawienie celownika na miejsce docelowe poprawia zgodność z wymaganiami serwera.
         await bot.lookAt(nextPos, true);
+        if (!isCurrent(id)) return;
+
         let placementError = null;
         try {
           await bot.placeBlock(reference, forward);
         } catch (error) {
           placementError = error;
-          // Nie zakładamy od razu porażki: serwer mógł wysłać zmianę bloku z opóźnieniem.
           for (let retry = 0; retry < 10; retry++) {
-            await sleep(200);
+            if (!await waitCurrent(200, id)) return;
             const observed = bot.blockAt(nextPos);
             if (observed && observed.boundingBox === 'block') break;
           }
         }
-        await sleep(200);
 
+        if (!await waitCurrent(250, id)) return;
         const placed = bot.blockAt(nextPos);
         if (!placed || placed.boundingBox !== 'block') {
-          report('TEST ZATRZYMANY — BLOK NIEPOTWIERDZONY',
+          report('BŁĄD STAWIANIA BLOKU',
             placementError
-              ? 'Mineflayer nie otrzymał potwierdzenia, a blok nie pojawił się w świecie. Możliwe: brak uprawnień, zła pozycja, ochrona regionu lub opóźnienie serwera. Szczegóły: ' + placementError.message
-              : 'Serwer nie potwierdził postawienia kolejnego bloku.');
+              ? 'Serwer nie potwierdził bloku. Możliwa ochrona regionu, brak miejsca lub opóźnienie. ' + placementError.message
+              : 'Nie otrzymano potwierdzenia aktualizacji bloku.');
           return;
         }
         reference = placed;
 
         bot.setControlState('forward', true);
-        await sleep(delays[i]);
+        if (!await waitCurrent(delays[i], id)) return;
         bot.setControlState('forward', false);
         bot.setControlState('sneak', false);
-        await sleep(350);
+        if (!await waitCurrent(300, id)) return;
       }
 
-      report('TEST ZAKOŃCZONY — 20/20', 'Wszystkie kontrolowane próby zakończyły się bez rozłączenia. Nie oznacza to automatycznie, że antycheat działa lub nie działa.');
+      report('TEST ZAKOŃCZONY — 20/20', 'Ukończono wszystkie kontrolowane próby. Śmierć podczas testu powoduje respawn, ponowne /give i rozpoczęcie cyklu od początku.');
     } catch (error) {
-      report('BŁĄD TESTU', error.message);
+      if (isCurrent(id)) report('BŁĄD TESTU', error.message);
+    } finally {
+      if (id === generation) cycleRunning = false;
     }
+  }
+
+  bot.on('spawn', () => {
+    if (ended) return;
+    hasSpawned = true;
+    respawnPending = false;
+    if (spawnTimeout) clearTimeout(spawnTimeout);
+    spawnTimeout = null;
+    console.log('[SPAWN] Bot odrodził się. Ponawiam /give i test.');
+    cycleRunning = false;
+    runTestCycle();
   });
 
   setTimeout(() => {
-    if (!spawned && !ended) report('BRAK POŁĄCZENIA', 'Nie udało się pojawić w świecie w ciągu 60 sekund.');
+    if (!hasSpawned && !ended) report('BRAK POŁĄCZENIA', 'Bot nie pojawił się w świecie w ciągu 60 sekund.');
   }, 60000);
 }
 
