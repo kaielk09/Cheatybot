@@ -77,9 +77,10 @@ async function main() {
     try { bot.clearControlStates(); } catch {}
     if (safetyMonitor) clearInterval(safetyMonitor);
     safetyMonitor = null;
+    try { if (bot && bot.quit) bot.quit('Cheatybot test finished'); } catch {}
     console.log('\n========== RAPORT CHEATYBOT ==========');
     console.log('Wynik: ' + status);
-    console.log('Powód rozłączenia: ' + (reason || 'Serwer nie podał powodu.'));
+    console.log('Szczegóły: ' + (reason || 'Brak dodatkowych informacji.'));
     console.log('Uwaga: samo rozłączenie nie potwierdza bana.');
     console.log('======================================');
     rl.close();
