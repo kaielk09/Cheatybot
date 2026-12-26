@@ -148,10 +148,11 @@ async function main() {
         0,
         Math.round(Math.cos(bot.entity.yaw))
       );
-      const delays = [500, 650, 450, 700, 550, 750, 400, 600, 500, 700,
-                      450, 650, 550, 750, 400, 600, 500, 700, 450, 650];
+      const delays = [650, 700, 600, 750, 650, 700, 600, 260, 220, 280,
+                      240, 300, 250, 280, 500, 800, 450, 900, 550, 750];
+      const scenarioName = i => i < 7 ? 'MOST — TEMPO NORMALNE' : i < 14 ? 'MOST — SZYBSZE TEMPO KONTROLNE' : 'MOST — ZMIENNE ODSTĘPY';
 
-      console.log('[START] 20 kontrolowanych prób budowania mostu.');
+      console.log('[START] 20 kontrolowanych prób w 3 scenariuszach: normalnym, szybszym i ze zmiennymi odstępami.');
       for (let i = 0; i < 20; i++) {
         if (ended || !bot.entity) return;
         const safety = safeToTest();
@@ -163,7 +164,7 @@ async function main() {
           report('TEST WSTRZYMANY — NISKIE ZDROWIE', 'Bot ma mniej niż 5 serc. Uzupełnij zdrowie i uruchom test ponownie.');
           return;
         }
-        console.log('Scenariusz ' + (i + 1) + '/20 — kontrolowane stawianie bloku');
+        console.log('Próba ' + (i + 1) + '/20 — ' + scenarioName(i));
 
         bot.setControlState('sneak', i % 4 === 0);
         await bot.placeBlock(reference, forward);
