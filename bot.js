@@ -144,33 +144,75 @@ async function main() {
       await bot.equip(block, 'hand');
       if (!isCurrent(id)) return;
 
-      const p = bot.entity.position;
-      const below = new Vec3(Math.floor(p.x), Math.floor(p.y) - 1, Math.floor(p.z));
-      let reference = bot.blockAt(below);
-      if (!reference || reference.boundingBox !== 'block') {
-        report('NIEPRAWIDŁOWE MIEJSCE STARTU', 'Bot musi stać na pełnym bloku, aby rozpocząć próbę budowania.');
-        return;
+      let placedCount = 0;
+      const delays = [180, 220, 160, 240, 190, 210, 170, 230, 160, 200,
+                      180, 240, 170, 210, 160, 230, 190, 220, 170, 200];
+
+      async function movementBurst(step) {
+        if (!isCurrent(id)) return false;
+        const yaw = bot.entity.yaw;
+        const forward = new Vec3(Math.round(-Math.sin(yaw)), 0, Math.round(Math.cos(yaw)));
+        const right = new Vec3(forward.z, 0, -forward.x);
+        const p = bot.entity.position;
+        const base = new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
+        const side = step % 2 === 0 ? right : right.scaled(-1);
+        const next = base.plus(forward);
+        const sideNext = base.plus(side);
+        const safeAhead = bot.blockAt(new Vec3(next.x, base.y - 1, next.z));
+        const safeSide = bot.blockAt(new Vec3(sideNext.x, base.y - 1, sideNext.z));
+
+        bot.setControlState('sprint', true);
+        bot.setControlState('jump', step % 2 === 0);
+        if (safeAhead && safeAhead.boundingBox === 'block') {
+          bot.setControlState('forward', true);
+          bot.setControlState('left', false);
+          bot.setControlState('right', false);
+        } else if (safeSide && safeSide.boundingBox === 'block') {
+          bot.setControlState('forward', false);
+          bot.setControlState(step % 2 === 0 ? 'right' : 'left', true);
+        } else {
+          bot.setControlState('forward', false);
+          bot.setControlState('left', false);
+          bot.setControlState('right', false);
+          bot.setControlState('jump', false);
+          bot.setControlState('sprint', false);
+          await waitCurrent(250, id);
+          return isCurrent(id);
+        }
+
+        if (!await waitCurrent(220 + (step % 3) * 70, id)) return false;
+        bot.setControlState('forward', false);
+        bot.setControlState('left', false);
+        bot.setControlState('right', false);
+        bot.setControlState('jump', false);
+        bot.setControlState('sprint', false);
+        return waitCurrent(100, id);
       }
 
-      const forward = new Vec3(
-        Math.round(-Math.sin(bot.entity.yaw)),
-        0,
-        Math.round(Math.cos(bot.entity.yaw))
-      );
-      const delays = [650, 700, 600, 750, 650, 700, 600, 500, 450, 550,
-                      500, 600, 450, 550, 500, 800, 650, 900, 550, 750];
-
-      console.log('[START] 20 kontrolowanych prób stawiania bloków. Moby nie zatrzymują testu.');
+      console.log('[START] 20 prób budowania + sprint, skoki i ruch boczny. Używane są zwykłe akcje klienta; brak speedhacka i spoofowania pakietów.');
       for (let i = 0; i < 20; i++) {
         if (!isCurrent(id)) return;
         console.log('Próba ' + (i + 1) + '/20');
 
-        bot.setControlState('sneak', i % 4 === 0);
+        const p = bot.entity.position;
+        const below = new Vec3(Math.floor(p.x), Math.floor(p.y) - 1, Math.floor(p.z));
+        let reference = bot.blockAt(below);
+
+        if (!reference || reference.boundingBox !== 'block') {
+          console.log('[POMINIĘTO] Brak stabilnego bloku pod botem — poruszam się i próbuję dalej.');
+          if (!await movementBurst(i)) return;
+          continue;
+        }
+
+        const yaw = bot.entity.yaw;
+        const forward = new Vec3(Math.round(-Math.sin(yaw)), 0, Math.round(Math.cos(yaw)));
         const nextPos = reference.position.plus(forward);
         const target = bot.blockAt(nextPos);
-        if (!target || !/air/.test(target.name)) {
-          report('BŁĄD MIEJSCA BUDOWANIA', 'Pole docelowe nie jest załadowanym blokiem powietrza. Ustaw bota na początku wolnego, prostego odcinka.');
-          return;
+
+        if (!target || target.boundingBox !== 'empty' || target.name !== 'air') {
+          console.log('[POMINIĘTO] Nie ma wolnego miejsca na blok. Bot zmienia pozycję i kontynuuje test.');
+          if (!await movementBurst(i)) return;
+          continue;
         }
 
         await bot.lookAt(nextPos, true);
@@ -181,32 +223,23 @@ async function main() {
           await bot.placeBlock(reference, forward);
         } catch (error) {
           placementError = error;
-          for (let retry = 0; retry < 10; retry++) {
-            if (!await waitCurrent(200, id)) return;
-            const observed = bot.blockAt(nextPos);
-            if (observed && observed.boundingBox === 'block') break;
-          }
         }
 
-        if (!await waitCurrent(250, id)) return;
+        if (!await waitCurrent(180, id)) return;
         const placed = bot.blockAt(nextPos);
-        if (!placed || placed.boundingBox !== 'block') {
-          report('BŁĄD STAWIANIA BLOKU',
-            placementError
-              ? 'Serwer nie potwierdził bloku. Możliwa ochrona regionu, brak miejsca lub opóźnienie. ' + placementError.message
-              : 'Nie otrzymano potwierdzenia aktualizacji bloku.');
-          return;
+        if (placed && placed.boundingBox === 'block') {
+          placedCount++;
+          console.log('[OK] Postawiono blok (' + placedCount + '/20).');
+        } else {
+          console.log('[POMINIĘTO] Nie udało się postawić bloku; test trwa dalej.' +
+            (placementError ? ' Powód: ' + placementError.message : ''));
         }
-        reference = placed;
 
-        bot.setControlState('forward', true);
-        if (!await waitCurrent(delays[i], id)) return;
-        bot.setControlState('forward', false);
-        bot.setControlState('sneak', false);
-        if (!await waitCurrent(300, id)) return;
+        if (!await movementBurst(i)) return;
+        await waitCurrent(delays[i], id);
       }
 
-      report('TEST ZAKOŃCZONY — 20/20', 'Ukończono wszystkie kontrolowane próby. Śmierć podczas testu powoduje respawn, ponowne /give i rozpoczęcie cyklu od początku.');
+      report('TEST ZAKOŃCZONY — 20 PRÓB', 'Zakończono 20 prób; poprawnie postawione bloki: ' + placedCount + '/20. Nieudane próby nie zatrzymują bota.');
     } catch (error) {
       if (isCurrent(id)) report('BŁĄD TESTU', error.message);
     } finally {
